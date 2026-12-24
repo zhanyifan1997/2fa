@@ -45,6 +45,27 @@ npm start
 
 默认监听 `http://0.0.0.0:3000`，同时输出本机与局域网 IP 访问地址，手机连同一 Wi-Fi 打开即可使用。
 
+### 4. 服务器一键部署（systemd + Nginx 反向代理）
+
+在服务器克隆仓库后直接执行：
+
+```bash
+cd 2fa
+sudo bash deploy/deploy.sh
+```
+
+脚本会自动完成依赖安装、前后端构建、生成 `.env`（保留已有密钥不覆盖）、注册并启动 `chronokey-2fa` systemd 服务、健康检查，以及自动识别 Nginx 配置目录并挂载 `2fa.neuralperch.com` 反向代理。
+
+- 同时申请 Let's Encrypt HTTPS 证书并开启强制跳转（需提前将域名 A 记录解析到服务器）：
+
+```bash
+sudo bash deploy/deploy.sh --https --email your@email.com
+```
+
+- 其他可选参数：`--domain <域名>`、`--port <端口>`、`--nginx-dir <目录>`（适配宝塔/OpenResty 等非标准路径）、`--force-nginx`。
+- 使用 PostgreSQL：`sudo DATABASE_URL="postgres://user:pass@127.0.0.1:5432/chronokey" bash deploy/deploy.sh`。
+- 后续更新：`git pull && sudo bash deploy/deploy.sh`。
+
 ## 数据库配置（SQLite / PostgreSQL）
 
 参考 [`.env.example`](./.env.example)：
