@@ -348,11 +348,18 @@ if [[ -f "$NGINX_AVAILABLE" && "$FORCE_NGINX" -ne 1 ]] && grep -qE 'listen\s+.*4
 fi
 
 if [[ "$WRITE_NGINX" -eq 1 ]]; then
+  LISTEN_IPV6_LINE=""
+  if "$NODE_BIN" -e "const n=require('net');const s=n.createServer();s.once('error',()=>process.exit(1));s.listen({port:0,host:'::',ipv6Only:true},()=>{s.close(()=>process.exit(0))});" >/dev/null 2>&1; then
+    LISTEN_IPV6_LINE=$'\n    listen [::]:80;'
+    info "检测到服务器支持 IPv6，将同时监听 [::]:80"
+  else
+    info "未检测到可用 IPv6 监听，仅配置 IPv4 listen 80"
+  fi
+
   info "写入 Nginx 反代配置: $NGINX_AVAILABLE"
   cat > "$NGINX_AVAILABLE" <<EOF
 server {
-    listen 80;
-    listen [::]:80;
+    listen 80;${LISTEN_IPV6_LINE}
     server_name ${DOMAIN};
 
     client_max_body_size 5m;
@@ -387,7 +394,28 @@ fi
 
 info "校验并重载 Nginx ..."
 nginx -t
-systemctl reload nginx 2>/dev/null || nginx -s reload
+if systemctl list-unit-files nginx.service >/dev/null 2>&1 && systemctl is-active --quiet nginx; then
+  systemctl reload nginx
+else
+  nginx -s reload
+fi
+
+info "自检 Nginx 本地回环路由 (Host: ${DOMAIN}) ..."
+sleep 0.5
+ROUTE_OK=0
+if command -v curl >/dev/null 2>&1; then
+  if curl -fsS -H "Host: ${DOMAIN}" "http://127.0.0.1/api/health" >/dev/null 2>&1; then
+    ROUTE_OK=1
+  fi
+elif "$NODE_BIN" -e "const http=require('http');const req=http.request({hostname:'127.0.0.1',port:80,path:'/api/health',headers:{Host:'${DOMAIN}'}},r=>{process.exit(r.statusCode>=200&&r.statusCode<300?0:1)});req.on('error',()=>process.exit(1));req.end();" >/dev/null 2>&1; then
+  ROUTE_OK=1
+fi
+
+if [[ "$ROUTE_OK" -ne 1 ]]; then
+  err "Nginx 尚未正确将 ${DOMAIN} 转发至 http://127.0.0.1:${PORT}/api/health"
+  err "请检查: nginx -t && systemctl status nginx && curl -i -H 'Host: ${DOMAIN}' http://127.0.0.1/api/health"
+  exit 1
+fi
 ok "Nginx 反向代理已生效: http://${DOMAIN} -> http://127.0.0.1:${PORT}"
 
 # 7. 可选：申请 HTTPS 证书（Let's Encrypt）
