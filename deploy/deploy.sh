@@ -5,7 +5,7 @@ set -euo pipefail
 # 功能：安装依赖、构建产物、配置 .env、注册 systemd 服务并挂载 Nginx 反向代理
 
 SERVICE_NAME="chronokey-2fa"
-DOMAIN="2fa.neuralperch.com"
+DOMAIN="${DOMAIN:-}"
 PORT="3000"
 NGINX_DIR="${NGINX_CONF_DIR:-}"
 ENABLE_HTTPS=0
@@ -22,10 +22,12 @@ err()   { printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; }
 
 usage() {
   cat <<EOF
-用法: sudo bash deploy/deploy.sh [选项]
+用法:
+  sudo bash deploy/deploy.sh <域名> [选项]
+  sudo bash deploy/deploy.sh -d <域名> [选项]
 
 选项:
-  --domain <域名>        绑定的域名（默认: 2fa.neuralperch.com）
+  -d, --domain <域名>    绑定的域名（必填，也支持位置参数或 DOMAIN 环境变量）
   --port <端口>          后端本地监听端口（默认: 3000）
   --nginx-dir <目录>     自定义 Nginx 站点配置目录（默认自动识别）
   --https                自动调用 certbot --nginx 申请 HTTPS 证书并开启跳转
@@ -34,19 +36,20 @@ usage() {
   -h, --help             显示帮助
 
 环境变量:
+  DOMAIN                 等同于 --domain
   DATABASE_URL           可选。传入 postgres://... 则自动切换为 PostgreSQL（默认 SQLite）
   NGINX_CONF_DIR         等同于 --nginx-dir
 
 示例:
-  sudo bash deploy/deploy.sh
-  sudo bash deploy/deploy.sh --https --email you@example.com
-  sudo DATABASE_URL="postgres://user:pass@127.0.0.1:5432/chronokey" bash deploy/deploy.sh
+  sudo bash deploy/deploy.sh 2fa.example.com
+  sudo bash deploy/deploy.sh -d 2fa.example.com --https --email you@example.com
+  sudo DATABASE_URL="postgres://user:pass@127.0.0.1:5432/chronokey" bash deploy/deploy.sh -d 2fa.example.com
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --domain)
+    -d|--domain)
       DOMAIN="${2:?--domain 需要参数}"; shift 2 ;;
     --port)
       PORT="${2:?--port 需要参数}"; shift 2 ;;
@@ -60,12 +63,33 @@ while [[ $# -gt 0 ]]; do
       FORCE_NGINX=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
-    *)
+    -*)
       err "未知参数: $1"
       usage
       exit 1 ;;
+    *)
+      if [[ -z "$DOMAIN" ]]; then
+        DOMAIN="$1"
+        shift
+      else
+        err "多余的位置参数: $1"
+        usage
+        exit 1
+      fi
+      ;;
   esac
 done
+
+if [[ -z "$DOMAIN" ]]; then
+  err "请传入域名参数（例如: sudo bash deploy/deploy.sh 2fa.example.com 或 -d 2fa.example.com）"
+  usage
+  exit 1
+fi
+
+if ! [[ "$DOMAIN" =~ ^[a-zA-Z0-9.-]+$ ]]; then
+  err "域名格式无效: $DOMAIN（请仅传入主机名，不要包含 http://、路径或空格）"
+  exit 1
+fi
 
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
   err "端口无效: $PORT"
@@ -403,12 +427,12 @@ if [[ "$HTTPS_DONE" -eq 1 ]]; then
   echo "  访问地址 : https://${DOMAIN}"
 else
   echo "  访问地址 : http://${DOMAIN}"
-  echo "  开启HTTPS: sudo bash deploy/deploy.sh --https --email your@email.com"
+  echo "  开启HTTPS: sudo bash deploy/deploy.sh -d ${DOMAIN} --https --email your@email.com"
 fi
 echo "  本地后端 : http://127.0.0.1:${PORT}/api/health"
 echo "  Nginx配置: ${NGINX_AVAILABLE}"
 echo "  环境变量 : ${ENV_FILE}"
 echo "  查看状态 : sudo systemctl status ${SERVICE_NAME}"
 echo "  查看日志 : sudo journalctl -u ${SERVICE_NAME} -f"
-echo "  更新部署 : git pull && sudo bash deploy/deploy.sh"
+echo "  更新部署 : git pull && sudo bash deploy/deploy.sh ${DOMAIN}"
 echo "============================================================"
