@@ -487,23 +487,48 @@ export interface ParsedImportBundle {
 }
 
 function normalizeJsonEntry(raw: Record<string, unknown>): VaultExportEntry {
-  const secretRaw = String(raw.secret ?? raw.key ?? '').trim();
+  // Lowercase keys for case-insensitive compatibility (e.g. Name/Secret/Issuer/Type)
+  const kv: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const normalizedKey = k.trim().toLowerCase().replace(/[\s_-]+/g, '');
+    if (normalizedKey) {
+      kv[normalizedKey] = v;
+    }
+  }
+
+  const secretRaw = String(kv.secret ?? kv.key ?? '').trim();
   const secret = normalizeBase32(secretRaw);
   decodeBase32(secret);
 
-  const otpTypeRaw = String(raw.otpType ?? raw.type ?? 'totp').toLowerCase();
+  const otpTypeRaw = String(kv.otptype ?? kv.type ?? 'totp').trim().toLowerCase();
   const otpType: OtpType = otpTypeRaw === 'hotp' ? 'hotp' : 'totp';
-  const issuer = String(raw.issuer ?? '').trim();
-  const accountName = String(raw.accountName ?? raw.account ?? raw.name ?? '').trim();
-  const label = String(raw.label ?? '').trim() || (issuer && accountName ? `${issuer}:${accountName}` : accountName || issuer);
-  const periodNum = Number(raw.period ?? 30);
+  let issuer = String(kv.issuer ?? '').trim();
+  let accountName = String(kv.accountname ?? kv.account ?? kv.name ?? '').trim();
+  const rawLabel = String(kv.label ?? '').trim();
+
+  if (!issuer && accountName && !accountName.includes('://')) {
+    const colonIdx = accountName.indexOf(':');
+    if (colonIdx > 0) {
+      issuer = accountName.slice(0, colonIdx).trim();
+      accountName = accountName.slice(colonIdx + 1).trim();
+    }
+  }
+
+  const label =
+    rawLabel ||
+    (issuer && accountName ? `${issuer}:${accountName}` : accountName || issuer);
+  const periodNum = Number(kv.period ?? 30);
   const period =
     Number.isFinite(periodNum) && periodNum >= 5 && periodNum <= 300
       ? Math.floor(periodNum)
       : 30;
-  const counterNum = Number(raw.counter ?? 0);
+  const counterNum = Number(kv.counter ?? 0);
   const counter =
     Number.isFinite(counterNum) && counterNum >= 0 ? Math.floor(counterNum) : 0;
+
+  const groupRaw = kv.groupname ?? kv.group ?? kv.category;
+  const notesRaw = kv.notes ?? kv.note;
+  const favRaw = kv.isfavorite ?? kv.favorite;
 
   return {
     label,
@@ -511,18 +536,190 @@ function normalizeJsonEntry(raw: Record<string, unknown>): VaultExportEntry {
     accountName: accountName || label || '未命名账户',
     secret,
     otpType,
-    algorithm: normalizeAlgorithm(raw.algorithm as string | undefined),
-    digits: normalizeDigits(raw.digits as number | string | undefined),
+    algorithm: normalizeAlgorithm(
+      (kv.algorithm ?? kv.algo) as string | undefined
+    ),
+    digits: normalizeDigits(kv.digits as number | string | undefined),
     period,
     counter,
-    groupName: typeof raw.groupName === 'string' ? raw.groupName.trim() : typeof raw.group === 'string' ? raw.group.trim() : '',
-    notes: typeof raw.notes === 'string' ? raw.notes : '',
-    isFavorite: Boolean(raw.isFavorite ?? raw.favorite ?? false),
+    groupName: typeof groupRaw === 'string' ? groupRaw.trim() : '',
+    notes: typeof notesRaw === 'string' ? notesRaw : '',
+    isFavorite:
+      typeof favRaw === 'string'
+        ? favRaw.trim().toLowerCase() === 'true' || favRaw.trim() === '1'
+        : Boolean(favRaw ?? false),
   };
 }
 
+const KV_LINE_REGEX = /^([a-zA-Z][a-zA-Z0-9_\-\s]{0,30})\s*:\s*(.*)$/;
+const KV_KNOWN_KEYS = new Set([
+  'name',
+  'account',
+  'accountname',
+  'label',
+  'secret',
+  'key',
+  'issuer',
+  'type',
+  'otptype',
+  'algorithm',
+  'algo',
+  'digits',
+  'period',
+  'counter',
+  'group',
+  'groupname',
+  'category',
+  'notes',
+  'note',
+  'favorite',
+  'isfavorite',
+  'url',
+  'uri',
+]);
+
+function normalizeKvKey(key: string): string {
+  return key.trim().toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+function isKeyValueBlockFormat(rawText: string): boolean {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith('#'));
+  if (lines.length === 0) return false;
+
+  let hasSecretOrUri = false;
+  let kvCount = 0;
+  for (const line of lines) {
+    if (line.toLowerCase().startsWith('otpauth://') || line.toLowerCase().startsWith('otpauth-migration://')) {
+      continue;
+    }
+    const match = line.match(KV_LINE_REGEX);
+    if (!match) continue;
+    const key = normalizeKvKey(match[1]);
+    if (KV_KNOWN_KEYS.has(key)) {
+      kvCount += 1;
+      if (key === 'secret' || key === 'key' || key === 'url' || key === 'uri') {
+        hasSecretOrUri = true;
+      }
+    }
+  }
+  return hasSecretOrUri && kvCount >= 1;
+}
+
 /**
- * Parses single/multiple `otpauth://` URIs, `otpauth-migration://` URIs, or plain JSON vault arrays.
+ * Parses blank-line or separator-delimited `Key: Value` text blocks
+ * (commonly exported by Google Authenticator migration tools, e.g. Name/Secret/Issuer/Type).
+ */
+function parseKeyValueBlocks(rawText: string): ParsedImportBundle {
+  const lines = rawText.split(/\r?\n/);
+  const blocks: Array<Record<string, string>> = [];
+  let current: Record<string, string> = {};
+
+  const flush = () => {
+    if (Object.keys(current).length > 0) {
+      blocks.push(current);
+      current = {};
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || /^[-=]{3,}$/.test(line)) {
+      flush();
+      continue;
+    }
+    if (line.startsWith('#')) {
+      continue;
+    }
+
+    const match = line.match(KV_LINE_REGEX);
+    if (!match) {
+      continue;
+    }
+
+    const key = normalizeKvKey(match[1]);
+    const value = match[2].trim();
+    if (!KV_KNOWN_KEYS.has(key)) {
+      continue;
+    }
+
+    // Auto-split back-to-back records without blank lines
+    const hasSecret = 'secret' in current || 'key' in current || 'url' in current || 'uri' in current;
+    if (
+      hasSecret &&
+      (key === 'name' || key === 'secret' || key === 'key' || key === 'url' || key === 'uri' || key in current)
+    ) {
+      flush();
+    }
+
+    current[key] = value;
+  }
+  flush();
+
+  const items: VaultExportEntry[] = [];
+  const errors: string[] = [];
+
+  blocks.forEach((block, idx) => {
+    try {
+      const uriValue = block.url || block.uri;
+      if (uriValue) {
+        const lower = uriValue.toLowerCase();
+        if (lower.startsWith('otpauth-migration://')) {
+          const migrated = parseGoogleMigrationUri(uriValue);
+          migrated.forEach((m) =>
+            items.push({
+              label: m.label,
+              issuer: block.issuer || m.issuer,
+              accountName: block.name || block.accountname || block.account || m.accountName,
+              secret: m.secret,
+              otpType: m.type,
+              algorithm: m.algorithm,
+              digits: m.digits,
+              period: m.period,
+              counter: m.counter,
+              groupName: block.groupname || block.group || block.category || '',
+              notes: block.notes || block.note || '',
+              isFavorite: false,
+            })
+          );
+          return;
+        }
+        if (lower.startsWith('otpauth://')) {
+          const p = parseOtpAuthUri(uriValue);
+          items.push({
+            label: block.label || p.label,
+            issuer: block.issuer || p.issuer,
+            accountName: block.name || block.accountname || block.account || p.accountName,
+            secret: p.secret,
+            otpType: p.type,
+            algorithm: p.algorithm,
+            digits: p.digits,
+            period: p.period,
+            counter: p.counter,
+            groupName: block.groupname || block.group || block.category || '',
+            notes: block.notes || block.note || '',
+            isFavorite: false,
+          });
+          return;
+        }
+      }
+
+      items.push(normalizeJsonEntry(block));
+    } catch (err) {
+      errors.push(
+        `第 ${idx + 1} 条记录解析失败：${err instanceof Error ? err.message : '未知错误'}`
+      );
+    }
+  });
+
+  return { items, errors };
+}
+
+/**
+ * Parses single/multiple `otpauth://` URIs, `otpauth-migration://` URIs,
+ * `Key: Value` text blocks (e.g. Name/Secret/Issuer/Type), or plain JSON vault arrays.
  */
 export function parseAnyImportInput(rawText: string): ParsedImportBundle {
   const trimmed = rawText.trim();
@@ -537,11 +734,18 @@ export function parseAnyImportInput(rawText: string): ParsedImportBundle {
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const parsed = JSON.parse(trimmed) as unknown;
-      const list = Array.isArray(parsed)
-        ? parsed
-        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { items?: unknown }).items)
-          ? (parsed as { items: unknown[] }).items
-          : [parsed];
+      let list: unknown[];
+      if (Array.isArray(parsed)) {
+        list = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj.items)) list = obj.items;
+        else if (Array.isArray(obj.entries)) list = obj.entries;
+        else if (Array.isArray(obj.services)) list = obj.services;
+        else list = [parsed];
+      } else {
+        list = [parsed];
+      }
 
       list.forEach((entry, idx) => {
         if (!entry || typeof entry !== 'object') {
@@ -561,6 +765,11 @@ export function parseAnyImportInput(rawText: string): ParsedImportBundle {
       errors.push('JSON 格式解析失败，请检查文件内容是否完整');
       return { items, errors };
     }
+  }
+
+  // Support `Name / Secret / Issuer / Type` text block exports (even when saved with .json extension)
+  if (isKeyValueBlockFormat(trimmed)) {
+    return parseKeyValueBlocks(trimmed);
   }
 
   // Otherwise parse line-by-line URIs

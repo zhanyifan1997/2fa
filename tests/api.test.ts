@@ -249,4 +249,44 @@ describe('ChronoKey API integration', () => {
       .expect(200);
     expect(restoreRes.body.importedCount).toBe(2);
   });
+
+  it('imports Key: Value text block format via /api/vault/import auto mode', async () => {
+    const reg = await request(app)
+      .post('/api/auth/register')
+      .send({ username: 'kvuser', password: 'secretPassword3' })
+      .expect(201);
+    const token = reg.body.token as string;
+
+    const kvContent = [
+      'Name:    hvbut',
+      'Secret:  JBSWY3DPEHPK3PXP',
+      'Type:    totp',
+      '',
+      'Name:    yiqi42322@gmail.com',
+      'Secret:  GEZDGNBVGY3TQOJQ',
+      'Issuer:  Google',
+      'Type:    totp',
+    ].join('\n');
+
+    const preview = await request(app)
+      .post('/api/vault/import')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ format: 'auto', content: kvContent, dryRun: true })
+      .expect(200);
+    expect(preview.body.totalParsed).toBe(2);
+    expect(preview.body.errors).toEqual([]);
+
+    const commit = await request(app)
+      .post('/api/vault/import')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ format: 'auto', content: kvContent, duplicateStrategy: 'skip' })
+      .expect(200);
+    expect(commit.body.importedCount).toBe(2);
+
+    const list = await request(app)
+      .get('/api/vault')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(list.body.items).toHaveLength(2);
+  });
 });

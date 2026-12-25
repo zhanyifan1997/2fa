@@ -239,4 +239,95 @@ describe('otpauth URI and Google migration decoding', () => {
     expect(bundle.errors).toEqual([]);
     expect(bundle.items).toHaveLength(2);
   });
+
+  it('parses Key: Value text blocks (blank-line separated, with optional Issuer and extended fields)', () => {
+    const raw = [
+      'Name:    hvbut',
+      'Secret:  jbsw y3dp ehpk 3pxp',
+      'Type:    totp',
+      '',
+      'Name:    yiqi42322@gmail.com',
+      'Secret:  GEZDGNBVGY3TQOJQ',
+      'Issuer:  Google',
+      'Type:    totp',
+      '',
+      'Name:    ops-token',
+      'Secret:  GEZDGNBVGY3TQOJQ',
+      'Issuer:  Corp',
+      'Type:    hotp',
+      'Algorithm: SHA256',
+      'Digits:  8',
+      'Counter: 5',
+      'Group:   工作',
+      'Notes:   prod token',
+    ].join('\n');
+
+    const bundle = parseAnyImportInput(raw);
+    expect(bundle.errors).toEqual([]);
+    expect(bundle.items).toHaveLength(3);
+    expect(bundle.items[0]).toMatchObject({
+      accountName: 'hvbut',
+      issuer: '',
+      secret: 'JBSWY3DPEHPK3PXP',
+      otpType: 'totp',
+    });
+    expect(bundle.items[1]).toMatchObject({
+      accountName: 'yiqi42322@gmail.com',
+      issuer: 'Google',
+      secret: 'GEZDGNBVGY3TQOJQ',
+      otpType: 'totp',
+    });
+    expect(bundle.items[2]).toMatchObject({
+      accountName: 'ops-token',
+      issuer: 'Corp',
+      otpType: 'hotp',
+      algorithm: 'SHA256',
+      digits: 8,
+      counter: 5,
+      groupName: '工作',
+      notes: 'prod token',
+    });
+  });
+
+  it('splits back-to-back Key: Value records even without blank lines', () => {
+    const raw = [
+      'Name: alice',
+      'Secret: JBSWY3DPEHPK3PXP',
+      'Type: totp',
+      'Name: bob@example.com',
+      'Secret: GEZDGNBVGY3TQOJQ',
+      'Issuer: GitHub',
+      'Type: totp',
+    ].join('\n');
+
+    const bundle = parseAnyImportInput(raw);
+    expect(bundle.errors).toEqual([]);
+    expect(bundle.items).toHaveLength(2);
+    expect(bundle.items[0].accountName).toBe('alice');
+    expect(bundle.items[1]).toMatchObject({
+      accountName: 'bob@example.com',
+      issuer: 'GitHub',
+    });
+  });
+
+  it('accepts capitalized keys in standard JSON arrays and entries wrapper', () => {
+    const raw = JSON.stringify([
+      {
+        Name: 'alice@example.com',
+        Secret: 'JBSWY3DPEHPK3PXP',
+        Issuer: 'Google',
+        Type: 'totp',
+      },
+    ]);
+
+    const bundle = parseAnyImportInput(raw);
+    expect(bundle.errors).toEqual([]);
+    expect(bundle.items).toHaveLength(1);
+    expect(bundle.items[0]).toMatchObject({
+      accountName: 'alice@example.com',
+      secret: 'JBSWY3DPEHPK3PXP',
+      issuer: 'Google',
+      otpType: 'totp',
+    });
+  });
 });

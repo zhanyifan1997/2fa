@@ -176,7 +176,7 @@ export function TransferView({ items, onRefresh }: TransferViewProps) {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">导入与导出中心</h1>
         <p className="text-sm text-[var(--text-secondary)] mt-1">
-          支持 ChronoKey 加密备份（.2favault.json）、明文 JSON、otpauth:// 链接列表及 Google Authenticator 迁移码
+          支持 ChronoKey 加密备份（.2favault.json）、明文 JSON、Name/Secret/Issuer/Type 文本块（.json/.txt 均可识别）、otpauth:// 链接及 Google Authenticator 迁移码
         </p>
       </div>
 
@@ -248,7 +248,7 @@ export function TransferView({ items, onRefresh }: TransferViewProps) {
                 setPreviewItems(null);
               }}
               placeholder={
-                'otpauth://totp/GitHub:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub\n或 otpauth-migration://offline?data=...\n或粘贴 JSON 备份内容'
+                'otpauth://totp/GitHub:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub\n或 Name: alice / Secret: JBSWY3DPEHPK3PXP / Issuer: Google / Type: totp\n或 otpauth-migration://offline?data=...\n或粘贴 JSON 备份内容'
               }
               className="w-full p-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs font-mono leading-relaxed focus:border-[var(--accent)] outline-none resize-y"
             />
